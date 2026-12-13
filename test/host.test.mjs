@@ -295,4 +295,42 @@ if (markerView.ranges.length !== 0 || markerView.turns.length !== 0) {
   throw new Error('hide-only marker must not shadow ranges or turns');
 }
 
+// 0.3.0 records an answered question as its own user/message, so the card's
+// `card:` form rewinds the reply itself: the prompt that opened the turn stays.
+const cardSession = makeSession(['22211124214']);
+cardSession.log[1] = replyEvent;
+cardSession.events[1] = replyEvent;
+cardSession.surface.nodes.push(1);
+const cardAssistant = {
+  seq: 2,
+  type: 'assistant/message',
+  time: Date.now(),
+  data: { turn: 1, step: 1, message: { id: 'a-card', role: 'assistant', content: [{ type: 'text', text: 'ok' }] } },
+};
+cardSession.log[2] = cardAssistant;
+cardSession.events[2] = cardAssistant;
+cardSession.surface.nodes.push(2);
+const cardResult = await command.handler({
+  agent: { session: cardSession },
+  rawInput: `card:${Buffer.from(rendered, 'utf8').toString('base64url')}`,
+});
+console.log('card result:', JSON.stringify(cardResult));
+if (cardResult.kind !== 'success') throw new Error('card rewind failed: ' + JSON.stringify(cardResult));
+const cardPlaceholder = cardSession.appends.at(-1);
+if (cardPlaceholder.options.surfaceOp.startSeq !== 1 || cardPlaceholder.options.surfaceOp.endSeq !== 2) {
+  throw new Error('card surfaceOp wrong: ' + JSON.stringify(cardPlaceholder.options.surfaceOp));
+}
+if (cardPlaceholder.data.localRewind.ids.includes('22211124214')) {
+  throw new Error('card rewind must not shadow the prompt that opened the turn');
+}
+
+// A card with no reply anchor must report an error instead of silently choosing
+// some other message; the browser then falls back to the opening prompt.
+const plainSession = makeSession(['only prompt']);
+const plainCard = await command.handler({
+  agent: { session: plainSession },
+  rawInput: `card:${Buffer.from('question text', 'utf8').toString('base64url')}`,
+});
+if (plainCard.kind !== 'error') throw new Error('card mode matched a non-reply anchor: ' + JSON.stringify(plainCard));
+
 console.log('HOST TEST OK');

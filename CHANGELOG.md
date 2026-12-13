@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.0 — 2026-12-13
+
+- **DSH 0.3.0 support.** `engines.dsh` is now `^0.3.0-rc.1` (tested against `0.3.0-rc.1`); the plugin no longer
+  refuses to load on the 0.3.0 line. Re-checked against the 0.3.0 surfaces it relies on: `Session.append` with a
+  `{ op: "replace", startSeq, endSeq }` `surfaceOp` plus `sourceEventSeqs` (identity with `compaction-basic`),
+  `ctx.sessionProjections.register` with `stateVersion`/`stateSchema`/`wire.view`,
+  `remote.commands.execute(sessionId, line, attachments)`, and `MessageIconActions`' `data-clock` row.
+- **Feature:** the `ask_user_question` card button now rewinds the **reply itself**. 0.3.0 records an answered
+  question as its own `user/message` (`source.kind: "user-question-reply"`), so the button sends the new
+  `/rewind card:<text>` form and the prompt that opened the turn survives. On a log without a reply event (a card
+  answered before 0.3.0) the host reports "没有找到与按钮对应的问题回复。", and the browser retries with the opening
+  prompt as before.
+- **Fix:** hidden rows also carry the `hidden` attribute. 0.3.0's transcript viewport measures only rows without
+  `hidden`, so `display: none` alone left phantom heights and scroll positions behind.
+- **Fix:** pending submission echoes and not-yet-admitted steering bubbles no longer get a 撤回 button — they have
+  no durable event yet, so a rewind from them could only fail.
+- **Compatibility metadata:** `dsh.compatibility.dshReleases` lists `0.3.0-rc.1`; the command registers a
+  `definitionId` (`dsh-rewind-back`).
+
 ## 0.3.3 — 2026-11-07
 
 - **Fix:** hidden rows never disappeared in DSH 0.2.2 unless a whole turn was recorded. 0.2.2 renders anchor keys

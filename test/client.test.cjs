@@ -75,34 +75,36 @@ replyBar.appendChild(replyCopy);
 replyRoot.appendChild(replyBubble);
 replyRoot.appendChild(replyBar);
 
-// Rows in DSH 0.2.2 carry length-prefixed context keys (`<kind length>:<kind><id>`),
-// tool rows `call:<callId>`. The projection records shadowed message ids and call
-// ids; the ranges stay in the view but no row maps a seq, so they hide nothing.
+// Rows in DSH 0.3.0 carry length-prefixed context keys
+// `<kind length>:<kind><id>`: `input-message<message id>` for user nodes,
+// `tool-call<callId>` for tools, `assistant-step<turn>:<step>` for replies, and
+// `turn-process<turn>` for the collapsed process row. The projection records
+// those identities; the ranges stay in the view but no row maps a seq.
 const flowRow = makeElement('div');
-flowRow.setAttribute('data-chat-anchor-key', '7:messagem-shadowed-1');
+flowRow.setAttribute('data-chat-anchor-key', '13:input-messagem-shadowed-1');
 const turnRow = makeElement('div');
 turnRow.setAttribute('data-chat-turn', '1');
 // Rows created after the rewind: the user's next message and the reply. They
 // must stay visible; hiding `turn >= fromTurn` used to swallow them.
 const laterFlowRow = makeElement('div');
-laterFlowRow.setAttribute('data-chat-anchor-key', '7:messagem-later-9');
+laterFlowRow.setAttribute('data-chat-anchor-key', '13:input-messagem-later-9');
 const laterTurnRow = makeElement('div');
 laterTurnRow.setAttribute('data-chat-turn', '2');
 // A row inside a recorded turn whose own id survived the rewind: it must stay
 // visible, because the model still sees that message.
 const partialTurnRow = makeElement('div');
 partialTurnRow.setAttribute('data-chat-turn', '1');
-partialTurnRow.setAttribute('data-chat-anchor-key', '7:messagem-partial-40');
-// A tool call row inside the shadowed span: hidden through its call id.
+partialTurnRow.setAttribute('data-chat-anchor-key', '13:input-messagem-partial-40');
+// A tool call row inside the shadowed span: hidden through its call id, which
+// the node key carries after the `tool-call` kind.
 const toolRow = makeElement('div');
-toolRow.setAttribute('data-chat-anchor-key', 'call:call-77');
-toolRow.setAttribute('data-chat-call-id', 'call-77');
+toolRow.setAttribute('data-chat-anchor-key', '10:tool-callcall-77');
 // Assistant nodes are keyed `assistant-step<turn>:<step>`; the token must match
 // with a boundary so step 1 does not swallow step 10.
 const assistantStepRow = makeElement('div');
-assistantStepRow.setAttribute('data-chat-anchor-key', '14:assistant-step2:1');
+assistantStepRow.setAttribute('data-chat-anchor-key', '15:assistant-step2:1');
 const assistantStepTenRow = makeElement('div');
-assistantStepTenRow.setAttribute('data-chat-anchor-key', '14:assistant-step2:10');
+assistantStepTenRow.setAttribute('data-chat-anchor-key', '15:assistant-step2:10');
 // The collapsed turn-process row ("已完成，用时 X 秒") is keyed by turn only.
 const processRow = makeElement('div');
 processRow.setAttribute('data-chat-anchor-key', '12:turn-process2');
@@ -210,6 +212,12 @@ const clientContext = {
     commands: {
       async execute(sessionId, line) {
         executed.push({ sessionId, line });
+        if (line.startsWith('/rewind card:')) {
+          // A card answered before DSH 0.3.0 has no reply event of its own, so the
+          // host cannot find a reply anchor; the client must fall back to the
+          // prompt that opened the turn.
+          return { ok: true, value: { result: { kind: 'error', text: '没有找到与按钮对应的问题回复。' } } };
+        }
         return { ok: true, value: { result: { kind: 'success' } } };
       },
     },
@@ -230,10 +238,13 @@ if (processRow.style.display !== 'none') throw new Error('collapsed turn-process
 if (processRowTwenty.style.display === 'none') {
   throw new Error('turn-process2 must not hide turn-process20 (boundary match)');
 }
-// 7 is the kind length in "7:message<id>", not a sequence: a range covering 7
-// must not hide rows whose id was not recorded (the 0.3.2 seq-parse bug).
-if (laterFlowRow.style.display === 'none' && laterFlowRow.getAttribute('data-chat-anchor-key').indexOf('7:') === 0) {
+// 13 is the kind length in "13:input-message<id>", not a sequence: a range
+// covering 13 must not hide rows whose id was not recorded.
+if (laterFlowRow.style.display === 'none' && laterFlowRow.getAttribute('data-chat-anchor-key').indexOf('13:') === 0) {
   throw new Error('kind-length number must not be read as a sequence');
+}
+if (flowRow.getAttribute('hidden') === null) {
+  throw new Error('hidden rows must carry the hidden attribute for the viewport');
 }
 if (partialTurnRow.style.display === 'none') {
   throw new Error('a row whose own id survives the rewind must stay visible');
@@ -277,12 +288,20 @@ if (replyButton.children.length !== 1 || replyButton.children[0].tagName !== 'sv
 
   await replyButton.handlers.click({ preventDefault() {}, stopPropagation() {} });
   await new Promise((resolve) => setTimeout(resolve, 30));
-  if (executed.length !== 2) throw new Error('question-reply button did not execute the command');
-  const replyLine = executed[1].line;
-  const replyDecoded = Buffer.from(replyLine.slice('/rewind b64:'.length), 'base64url').toString('utf8');
-  // The card itself has no message event: it must resolve to the prompt that
-  // started its turn, not to the card's own rendered text.
-  if (replyDecoded !== 'hello world') throw new Error('question-reply payload mismatch: ' + replyDecoded);
+  if (executed.length !== 3) throw new Error('question-reply button did not execute the command');
+  const cardLine = executed[1].line;
+  if (!cardLine.startsWith('/rewind card:')) throw new Error('unexpected card command line: ' + cardLine);
+  const cardDecoded = Buffer.from(cardLine.slice('/rewind card:'.length), 'base64url').toString('utf8');
+  // 0.3.0 records the answer as its own user/message: target the card itself.
+  if (cardDecoded !== 'question text') throw new Error('question-reply payload mismatch: ' + cardDecoded);
+  const fallbackLine = executed[2].line;
+  if (!fallbackLine.startsWith('/rewind b64:')) {
+    throw new Error('card fallback must use the b64 prompt form: ' + fallbackLine);
+  }
+  const fallbackDecoded = Buffer.from(fallbackLine.slice('/rewind b64:'.length), 'base64url').toString('utf8');
+  if (fallbackDecoded !== 'hello world') {
+    throw new Error('card fallback must target the prompt that opened the turn: ' + fallbackDecoded);
+  }
 
   // A projection value that arrives after the rows rendered must hide them
   // immediately, not on the next poll tick.
@@ -290,5 +309,5 @@ if (replyButton.children.length !== 1 || replyButton.children[0].tagName !== 'sv
   for (const listener of projectionListeners) listener();
   await new Promise((resolve) => setTimeout(resolve, 20));
   if (laterFlowRow.style.display !== 'none') throw new Error('projection update did not hide the row');
-  console.log('CLIENT DOM TEST OK:', line, '|', replyLine);
+  console.log('CLIENT DOM TEST OK:', line, '|', cardLine, '|', fallbackLine);
 })();

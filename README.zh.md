@@ -19,7 +19,7 @@
 鼠标移到任意一条消息上，点撤销图标，这条消息以及它之后的全部对话就会从聊天记录和模型可见上下文里一起消失——
 不会在模型上下文里留下痕迹，也不会真正删掉底层 session 日志。`ask_user_question` 的回答卡片（问答卡片）上也有这个按钮。
 
-> 状态：实验性。基于 DSH `0.2.2-rc.1` 开发和测试，`engines.dsh` 声明 `^0.2.1-rc.2`。插件用到了 session/DOM 内部接口，DSH 升级后可能失效。
+> 状态：实验性。基于 DSH `0.3.0-rc.1` 开发和测试，`engines.dsh` 声明 `^0.3.0-rc.1`。插件用到了 session/DOM 内部接口，DSH 升级后可能失效。
 
 ## 为什么
 
@@ -34,6 +34,7 @@ DSH 有压缩、分支和会话级操作，但没法快速收回一条说错的�
 
 - 在每条消息的复制/时间操作区旁注入撤销图标按钮（用户气泡、助手回合结尾、`ask_user_question` 的问答卡片都有）。
 - 点击后撤回所选消息及其之后的全部消息。
+- 在 `ask_user_question` 卡片上，撤回的是这条回答本身（0.3.0 把回答记成独立的 user/message），提问的那条 prompt 会保留。
 - 用 surface replacement 截断模型上下文，撤回掉的消息不再计费。
 - 命令回执和撤回标记本身不会进入模型上下文。
 - 回执显示策略可选：`turn`（默认，只留一个回合）、`always`、`hidden`，见[配置](#配置)。
@@ -48,16 +49,17 @@ DSH 有压缩、分支和会话级操作，但没法快速收回一条说错的�
 - 追加一条 `user/message` 事件，带 `surfaceOp: { op: "replace", startSeq, endSeq }`，与 compaction 使用同一套
   surface replacement 机制。session format v4 不允许在回合外写 `system/message`，而伪造 turn 会让运行时的
   turn 计数器错位，所以占位事件改用 `user/message`（回合外唯一允许的 surface 事件）。
-- 占位内容是一个零宽字符（`U+200B`），`source.kind: "rewind-back"`；浏览器 projection 会把这个占位行隐藏，
-  模型最多只看到一个零宽 token。
+- 占位内容是一个零宽字符（`U+200B`），`source.kind: "rewind-back"`；模型最多只看到一个零宽 token。
+  0.3.0 的聊天记录只渲染 append 来源的事件，所以占位副本根本不会出现在界面上。
 - 把被隐藏的范围和回合记录在 `data.localRewind` 里，并通过 `localRewind` session projection 暴露给浏览器。
 
 **浏览器半边**（`lib/client.js`）
 
 - 用 `MutationObserver` 监听聊天区，注入按钮。
 - 通过 `remote.commands.execute` 调用 host 命令（不额外开 HTTP 端点）。
-- 读取 `localRewind` 投影，把命中的 flow 行（`[data-chat-anchor-key]`）和宿主明确记录的回合
-  （`[data-chat-turn]`）设为 `display: none`。
+- 读取 `localRewind` 投影，把命中的行（`[data-chat-anchor-key]` 里带 `input-message<id>` /
+  `assistant-step<turn>:<step>` / `tool-call<callId>` / `turn-process<turn>` 身份的 flow 行，以及宿主明确
+  记录的 `[data-chat-turn]` 回合）设为 `display: none` 并加上 `hidden` 属性。
 - 按配置处理撤回回执：`command` 行里带撤回回执的，遇到更晚的用户行就隐藏（`turn`）、永远隐藏
   （`hidden`）或始终保留（`always`）。
 
@@ -66,7 +68,7 @@ DSH 有压缩、分支和会话级操作，但没法快速收回一条说错的�
 
 ## 安装
 
-要求：DSH Web `0.2.1-rc.2` 及以上（在 `0.2.2-rc.1` 上实测；桌面版或 `dsh --profile web`），开发需要 Node.js 20+。
+要求：DSH Web `0.3.0-rc.1` 及以上（在 `0.3.0-rc.1` 上实测；桌面版或 `dsh --profile web`），开发需要 Node.js 20+。
 
 把仓库克隆到一个固定位置，然后链接进 DSH profile：
 
@@ -128,13 +130,15 @@ cmd /c mklink /J "%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-rewind-ba
 
 ## 兼容性与已知限制
 
-- 基于 `0.2.2-rc.1` 开发和测试；`engines.dsh` 声明 `^0.2.1-rc.2`。DSH 0.2.2 已不再读取
+- 基于 `0.3.0-rc.1` 开发和测试；`engines.dsh` 声明 `^0.3.0-rc.1`。DSH 0.2.2 已不再读取
   `dsh.compatibility.dshReleases`，只有 `engines.dsh` 还算数。
-- 按钮依赖 DSH 当前的 DOM 结构：普通消息是 `div[data-clock]`，`ask_user_question` 的回答卡片则是
-  `[data-question-reply]` 里那条 `_actions` 栏。前端改版会导致注入失效，需要同步修改 `lib/client.js`
-  的 `actionRows()`。
-- 浏览器通过消息文本的 base64 前缀调用 host 命令。问答卡片本身没有消息事件（问题在 `tool/call`，答案在
-  `tool/result`），所以卡片上的按钮会解析成「这一轮开始时的用户提问」，从那里撤回；找不到对应提问时会提示
+- 按钮依赖 DSH 当前的 DOM 结构：普通消息是 `div[data-clock]`（共享的 `MessageIconActions` 操作行），
+  `ask_user_question` 的回答卡片则是 `[data-question-reply]` 里的操作栏。前端改版会导致注入失效，需要同步
+  修改 `lib/client.js` 的 `scan()`。
+- 浏览器通过消息文本的 base64 前缀（`b64:`）或卡片渲染文本（`card:`）调用 host 命令。0.3.0 把
+  `ask_user_question` 的回答记成独立的 `user/message`（`source.kind: "user-question-reply"`），所以 `card:`
+  撤回的是这条回答本身，提问的 prompt 会保留。旧日志里的卡片没有回答事件，host 会报
+  「没有找到与按钮对应的问题回复。」，浏览器随即退回用「这一轮开始时的用户提问」撤回；找不到对应提问时会提示
   「取不到这条消息的文字」。
 - 回合还在跑时不允许撤回，等回合结束再点。
 - 目前没有内置的「撤销撤回」UI。
